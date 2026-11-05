@@ -7,15 +7,18 @@ from typing import Any
 from api import API
 import lists_importer
 
+def filter_by_wildcards(items: list[str], filter: list[str]):
+    if len(filter) == 0:
+        return items
+    ret: list[str] = []
+    for item in items:
+        if any(map(lambda pattern: fnmatch.fnmatch(item, pattern), filter)):
+            ret.append(item)
+    return ret
+
 def list_dsl_with_filter(filter: list[str]):
     files = lists_importer.list_files()
-    if len(filter) == 0:
-        return files
-    ret: list[str] = []
-    for file in files:
-        if any(map(lambda pattern: fnmatch.fnmatch(file, pattern), filter)):
-            ret.append(file)
-    return ret
+    return filter_by_wildcards(files, filter)
 
 def json_display(object: Any):
     return json.dumps(object, ensure_ascii=False)
@@ -62,6 +65,13 @@ def cmd_show(args: argparse.Namespace):
     )
     return 0
 
+def cmd_ls(args: argparse.Namespace):
+    filter = args.groups
+    all_info = lists_importer.enroll_and_get_all()
+    filtered_groups = filter_by_wildcards(all_info['groups'], filter)
+    for group in filtered_groups:
+        print(group)
+
 def main():
     parser = argparse.ArgumentParser(
         prog="program/main.py",
@@ -78,6 +88,17 @@ def main():
         "files",
         nargs='*',
         help="The DSL file names to show. Supports wildcard."
+    )
+
+    sub = subparsers.add_parser(
+        "ls",
+        help="Show available backup groups.",
+    )
+    sub.set_defaults(func=cmd_ls)
+    sub.add_argument(
+        "groups",
+        nargs='*',
+        help="Filter groups. Supports wildcard."
     )
 
     args = parser.parse_args()

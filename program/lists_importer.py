@@ -3,12 +3,15 @@ import os
 import importlib
 from pathlib import Path
 import sys
+from typing import TypedDict
+
+from checker import get_out_of_repo_dests
 
 DSL_FOLDER = os.path.join(os.path.dirname(__file__), '..', 'list.d')
 DSL_SUFFIX = '.list.py'
 DSL_CALLABLE_NAME = 'enroll'
 
-from api import API
+from api import API, BackupItem
 
 def list_files():
     '''
@@ -53,3 +56,39 @@ def enroll(api: API, files: list[str]):
             raise
         finally:
             sys.modules.pop(module_name, None)
+
+class AllInfo(TypedDict):
+    items: list[BackupItem]
+    dests: list[str]
+    repos: list[str]
+    groups: list[str]
+
+def enroll_and_get_all() -> AllInfo:
+    files = list_files()
+    api = API()
+    enroll(api, files)
+    
+    dests = set()
+    groups = set()
+    
+    for item in api.declared_items():
+        dests.add(item['dst'])
+        groups.add(item['group'])
+
+    out_of_repo_dests = get_out_of_repo_dests(list(dests), api.declared_repos())
+    if len(out_of_repo_dests) > 0:
+        print(
+            'WARNING: The following destinations are out of any backup repo.' "\n"
+            '         These items will fail without doing anything.'
+        )
+        for dest in out_of_repo_dests:
+            print('         -', dest)
+        print(
+            '         (help: if you mean to backup to those paths, use `api.repo()` to declare repos that contain them)'
+        )
+    return {
+        'items': api.declared_items(),
+        'repos': api.declared_repos(),
+        'dests': list(dests),
+        'groups': list(groups),
+    }
