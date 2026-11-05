@@ -118,7 +118,7 @@ class API:
             if force_rel_syntax and (rel == '!.' or rel.startswith('!./')):
                 # Force relative-to-mounts.yml path.
                 return rel[1:]
-            if rel.startswith('/') or rel.startswith('\\') or re.match(r'^[A-Za-z]:(\\|/|$)', rel):
+            if rel.startswith('/') or rel.startswith('\\') or re.match(r'^([A-Za-z0-9\-_]+):(\\|/)', rel):
                 return rel
             if not (base.endswith('/') or base.endswith('\\')):
                 return base + '/' + rel
@@ -181,6 +181,13 @@ class API:
         finally:
             self.__c_config.reset(token)
 
+    @staticmethod
+    def __is_src_checkable(src_path: str):
+        # Consider remote path not directly checkable in DSL
+        if re.match(r'^([A-Za-z0-9\-_]+):(\\|/)', src_path):
+            return False
+        return True
+
     def get_src_path(self, /, **kwargs: Unpack[SrcCheckKwargs]):
         with self.config(**kwargs):
             return self.__get_src_path()
@@ -199,6 +206,10 @@ class API:
             raise ValueError(
                 'Cannot check existence of unspecified source path.'
             )
+        if not self.__is_src_checkable(src_path):
+            raise ValueError(
+                f'DSL-internal APIs cannot check remote path: "{src_path}"'
+            )
         return host_path_exists(src_path)
     def src_listdir(self, /, **kwargs: Unpack[SrcCheckKwargs]) -> list[str]:
         with self.config(**kwargs):
@@ -209,6 +220,10 @@ class API:
             raise ValueError(
                 'Cannot check existence of unspecified source path.'
             )
+        if not self.__is_src_checkable(src_path):
+            raise ValueError(
+                f'DSL-internal APIs cannot check remote path: "{src_path}"'
+            )
         return os.listdir(src_path)
     def src_readtext(self, /, **kwargs: Unpack[SrcCheckKwargs]) -> str:
         with self.config(**kwargs):
@@ -218,6 +233,10 @@ class API:
         if src_path is None:
             raise ValueError(
                 'Cannot check existence of unspecified source path.'
+            )
+        if not self.__is_src_checkable(src_path):
+            raise ValueError(
+                f'DSL-internal APIs cannot check remote path: "{src_path}"'
             )
         return open(src_path, 'r', encoding='utf-8').read()
 
