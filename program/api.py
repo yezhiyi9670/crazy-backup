@@ -211,7 +211,7 @@ class API:
         for exclude in options['exclude']:
             option_args += [ '--exclude', exclude ]
         if len(options['exclude']) != 0:
-            option_args += [ '--delete-excluded' ]
+            option_args += [ '--delete-excluded', '--create-empty-src-dirs' ]
         return option_args
 
     @staticmethod
