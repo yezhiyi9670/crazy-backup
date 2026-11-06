@@ -22,7 +22,7 @@ S = TypeVar('S')
 # Options
 # ---------------------------------------------------------------------------
 
-SymlinkHandling = Union[Literal['neutralize'], Literal['follow']]
+SymlinkHandling = Union[Literal['skip'], Literal['convert'], Literal['follow']]
 
 class BackupOptions(TypedDict):
     """Partial options accepted from callers (merged over defaults)."""
@@ -78,7 +78,7 @@ class BackupItem(TypedDict):
 _EMPTY_OPTIONS: BackupOptions = {}
 
 _DEFAULT_RESOLVED_OPTIONS: ResolvedBackupOptions = {
-    'links': 'neutralize',
+    'links': 'convert',
     'exclude': [ 'node_modules/', '__pycache__/', '.venv/' ],
 }
 
@@ -183,7 +183,7 @@ class API:
 
     @staticmethod
     def is_remote_path(path: str):
-        if re.match(r'^([A-Za-z0-9\-_]+):', path):
+        if re.match(r'^(([A-Za-z][A-Za-z0-9\-_]+|[0-9\-_])[A-Za-z0-9\-_]*):', path):
             return True
         return False
     
@@ -196,6 +196,23 @@ class API:
         if API.is_remote_path(path):
             return path
         return os.path.realpath(path)
+
+    @staticmethod
+    def rclone_option_args(options: ResolvedBackupOptions):
+        option_args = []
+        if options['links'] == 'skip':
+            option_args += ['--skip-links']
+        elif options['links'] == 'convert':
+            option_args += ['--links']
+        elif options['links'] == 'follow':
+            option_args += ['-L']
+        else:
+            raise ValueError(f'Unknown link handling: {options["links"]}')
+        for exclude in options['exclude']:
+            option_args += [ '--exclude', exclude ]
+        if len(options['exclude']) != 0:
+            option_args += [ '--delete-excluded' ]
+        return option_args
 
     @staticmethod
     def format_location(path: str):

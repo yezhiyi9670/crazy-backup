@@ -1,11 +1,13 @@
 import argparse
 import fnmatch
-import os
+import subprocess
+import sys
 import traceback
 import json
-from typing import Any
+from typing import Any, Optional
 
-from api import API
+from api import API, BackupItem
+import checker
 import lists_importer
 
 def filter_by_wildcards(items: list[str], filter: list[str]):
@@ -34,7 +36,7 @@ def cmd_show(args: argparse.Namespace):
         try:
             lists_importer.enroll(api, [ file ])
         except:
-            print('Enrollment failed due to exception.')
+            print(f'{file}: Enrollment failed due to exception.', file=sys.stderr)
             traceback.print_exc()
             print()
             continue
@@ -66,7 +68,8 @@ def cmd_show(args: argparse.Namespace):
     print(
         'Note: Be aware that while executing any actual logic,' "\n"
         '      all DSL files will be enrolled in one go, not one at a time on demand.' "\n"
-        '      Any enrollment error will prevent execution of every action.'
+        '      Any enrollment error will prevent execution of every action.',
+        file=sys.stderr
     )
     return 0
 
@@ -76,6 +79,188 @@ def cmd_ls(args: argparse.Namespace):
     filtered_groups = filter_by_wildcards(all_info['groups'], filter)
     for group in filtered_groups:
         print(group)
+
+def rclone_check_exists(path: str):
+    '''
+    Check whether a possibly-remote path exists by invoking rclone.
+    '''
+    proc = subprocess.run([
+        'rclone', 'lsf', path
+    ], capture_output=True)
+    return proc.returncode == 0
+
+def cmd_run(args: argparse.Namespace):
+    if args.yes and args.no:
+        print('Error: Yes or no?', file=sys.stderr)
+        return 1
+
+    filter = args.groups
+    all_info = lists_importer.enroll_and_get_all()
+    filtered_groups = filter_by_wildcards(all_info['groups'], filter)
+    if len(filtered_groups) == 0:
+        print('Error: No group filtered. Aborting.', file=sys.stderr)
+        print('       (help: run `program/main.py ls` for a list of available groups)', file=sys.stderr)
+        return 4
+
+    group_to_total: dict[Optional[str], int] = {}
+    for item in all_info['items']:
+        group_to_total.setdefault(item['group'], 0)
+        group_to_total[item['group']] += 1
+    
+    if args.pick_groups:
+        print('#==> List of filtered groups:', file=sys.stderr)
+        print('filtered_groups:', file=sys.stderr)
+        for i, group in enumerate(filtered_groups):
+            print(f'  {i+1}: [{json_display(group)}, {group_to_total[group]}]', file=sys.stderr)
+        print(file=sys.stderr)
+        pick_spec = input('#[?] Pick groups (e.g. 1,3-5,9): ')
+        picked_groups = set()
+        pick_specs = [ s.strip() for s in pick_spec.replace(';', ',').split(',') if s.strip() != '' ]
+        for spec in pick_specs:
+            def parseint_safe(s: str):
+                if s == '':
+                    return -1
+                try:
+                    return int(s)
+                except ValueError:
+                    return '?'
+            segments = [ parseint_safe(s) for s in spec.replace('–', '-').split('-') ]
+            if len(segments) not in [1, 2] or '?' in segments:
+                raise ValueError(f'Number or number range not understood: {spec}')
+            if len(segments) == 1:
+                num = segments[0]
+                assert isinstance(num, int)
+                if num <= 0 or num > len(filtered_groups):
+                    raise ValueError(f'Number out of range: {num}')
+                picked_groups.add(filtered_groups[num-1])
+            if len(segments) == 2:
+                assert isinstance(segments[0], int) and isinstance(segments[1], int)
+                if segments[0] != -1 and segments[1] != -1 and not (segments[0] <= segments[1]):
+                    raise ValueError(f'Reversed range: {spec}')
+                begin = 1 if segments[0] == -1 else max(segments[0], 1)
+                end = len(filtered_groups) if segments[1] == -1 else min(segments[1], len(filtered_groups))
+                for num in range(begin, end + 1, 1):
+                    picked_groups.add(filtered_groups[num-1])
+        filtered_groups = [ group for group in filtered_groups if group in picked_groups ]
+        if len(filtered_groups) == 0:
+            print('Error: Nothing selected. Aborting', file=sys.stderr)
+            return 4
+            
+
+    print()
+    print('#==> Performing existence checks. Nothing will be changed in this stage.')
+
+    print('repo_existence_checks:')
+    existent_repos: list[str] = []
+    for repo in all_info['repos']:
+        check_result = rclone_check_exists(repo)
+        if check_result:
+            existent_repos.append(repo)
+        print(f'  {json_display(repo)}: {"True" if check_result else "False"}')
+    unavailable_dests = checker.get_out_of_repo_dests(all_info['dests'], existent_repos)
+
+    print('source_existence_checks:')
+    src_to_existence: dict[str, bool] = {}
+    for item in all_info['items']:
+        src = item['src']
+        if src in src_to_existence:
+            continue
+        check_result = rclone_check_exists(src)
+        src_to_existence[src] = check_result
+        print(f'  {json_display(src)}: {"True" if check_result else "False"}')
+
+    availables: list[BackupItem] = []
+    group_to_available: dict[Optional[str], int] = {}
+    for item in all_info['items']:
+        group_to_available.setdefault(item['group'], 0)
+        if not src_to_existence.get(item['src'], False):
+            continue
+        if item['dst'] in unavailable_dests:
+            continue
+        group_to_available[item['group']] += 1
+        availables.append(item)
+
+    print()
+    print('#==> Summary of all checked groups:')
+    print('group_stats:')
+    for group in filtered_groups:
+        print('  - group:', json_display(group))
+        print('    count:', json_display({
+            'available': group_to_available[group],
+            'total': group_to_total[group],
+        }))
+    print()
+
+    if len(availables) == 0:
+        print('#==> Nothing to do.', file=sys.stderr)
+        return 4
+    if args.no:
+        print('#==> Stopping due to `--no` argument.', file=sys.stderr)
+        return 2
+    
+    if not args.yes and not args.simulate:
+        while True:
+            try:
+                response = input(f'#[?] Proceed {len(availables)} candidates? [y/n]: ')
+            except EOFError:
+                print(file=sys.stderr)
+                return 2
+            if response[0:1].lower() == 'y':
+                print()
+                break
+            elif response[0:1].lower() == 'n':
+                return 2
+            else:
+                print('#[!] Invalid response.', file=sys.stderr)
+    
+    print('#==> Performing actual actions.')
+    success = 0
+    fail = 0
+    failed_items: list[BackupItem] = []
+    if args.simulate:
+        print('would_run:')
+    for i, item in enumerate(availables):
+        src_resolved = API.resolve_location(item['src'])
+        dst_resolved = API.resolve_location(item['dst'])
+        options = item['options']
+        option_args = API.rclone_option_args(options)
+        option_args += [ '--delete-during', '--progress' ]
+        if args.simulate:
+            print('  - [')
+            print(f"      'rclone', 'sync',")
+            print(f"      {''.join([ json_display(arg) + ', ' for arg in option_args ])}")
+            print(f"      {json_display(src_resolved)},")
+            print(f"      {json_display(dst_resolved)}")
+            print('    ]')
+        else:
+            print(f'================ {i+1}/{len(availables)} ================', file=sys.stderr)
+            print(f'[Resolved src]: {src_resolved}')
+            print(f'[Resolved dst]: {dst_resolved}')
+            rclone_cmd = [ 'rclone', 'sync', *option_args, src_resolved, dst_resolved ]
+            proc = subprocess.run(rclone_cmd, stdout=sys.stderr, stderr=sys.stderr)
+            if proc.returncode == 0:
+                print('[Verdict]: Success', file=sys.stderr)
+                success += 1
+            else:
+                print('[Verdict]: Failure', file=sys.stderr)
+                print(f'[Return code]: {proc.returncode}', file=sys.stderr)
+                fail += 1
+                failed_items.append(item)
+            print(file=sys.stderr)
+
+    print('summary:')
+    print(f'  success: {success}')
+    print(f'  failure: {fail}')
+    if fail > 0:
+        print('failed_items:')
+        for item in failed_items:
+            print(f'  - group: {json_display(item['group'])}')
+            print(f'    src: {json_display(item['src'])}')
+            print(f'    dst: {json_display(item['dst'])}')
+            print(f'    options: {json_display(item['options'])}')
+        return 1000 + fail
+    
+    return 0
 
 def main():
     parser = argparse.ArgumentParser(
@@ -96,10 +281,30 @@ def main():
     )
 
     sub = subparsers.add_parser(
-        "ls",
-        help="Show available backup groups.",
+        "run",
+        help="Run backup pipeline.",
     )
-    sub.set_defaults(func=cmd_ls)
+    sub.set_defaults(func=cmd_run)
+    sub.add_argument(
+        "--no", "-n",
+        action='store_true',
+        help="Do not execute. Do not even dry run."
+    )
+    sub.add_argument(
+        "--yes", "-y",
+        action='store_true',
+        help="Skip confirmation before actual execution."
+    )
+    sub.add_argument(
+        "--pick-groups", "-p",
+        action='store_true',
+        help="Interactively pick groups before checking anything."
+    )
+    sub.add_argument(
+        "--simulate", "--dry-run", "-s",
+        action='store_true',
+        help="In actual execution phase, show what commands are about to be executed without executing."
+    )
     sub.add_argument(
         "groups",
         nargs='*',

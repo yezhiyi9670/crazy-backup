@@ -79,12 +79,14 @@ def enroll_and_get_all() -> AllInfo:
     if len(out_of_repo_dests) > 0:
         print(
             'WARNING: The following destinations are out of any backup repo.' "\n"
-            '         These items will fail without doing anything.'
+            '         These items will always be considered unavailable.',
+            file=sys.stderr
         )
         for dest in out_of_repo_dests:
-            print('         -', dest)
+            print('         -', dest, file=sys.stderr)
         print(
-            '         (help: if you mean to backup to those paths, use `api.repo()` to declare repos that contain them)'
+            '         (help: if you mean to backup to those paths, use `api.repo()` to declare repos that contain them)',
+            file=sys.stderr
         )
     return {
         'items': api.declared_items(),
