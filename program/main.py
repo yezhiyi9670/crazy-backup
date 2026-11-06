@@ -1,5 +1,6 @@
 import argparse
 import fnmatch
+import os
 import traceback
 import json
 from typing import Any
@@ -44,7 +45,11 @@ def cmd_show(args: argparse.Namespace):
         print('items:')
         for item in api.declared_items():
             print('  - src:', json_display(item['src']))
+            if API.format_location(item['src']) != API.resolve_location(item['src']):
+                print('    src_resolves_to:', json_display(API.resolve_location(item['src'])))
             print('    dst:', json_display(item['dst']))
+            if API.format_location(item['dst']) != API.resolve_location(item['dst']):
+                print('    dst_resolves_to:', json_display(API.resolve_location(item['dst'])))
             print('    options:', json_display(dict(item['options'])))
             collective_groups.add(item['group'])
             if item['group'] != file:

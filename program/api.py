@@ -118,7 +118,7 @@ class API:
             if force_rel_syntax and (rel == '!.' or rel.startswith('!./')):
                 # Force relative-to-mounts.yml path.
                 return rel[1:]
-            if rel.startswith('/') or rel.startswith('\\') or re.match(r'^([A-Za-z0-9\-_]+):(\\|/)', rel):
+            if rel.startswith('/') or rel.startswith('\\') or re.match(r'^([A-Za-z0-9\-_]+):', rel):
                 return rel
             if not (base.endswith('/') or base.endswith('\\')):
                 return base + '/' + rel
@@ -182,11 +182,33 @@ class API:
             self.__c_config.reset(token)
 
     @staticmethod
+    def is_remote_path(path: str):
+        if re.match(r'^([A-Za-z0-9\-_]+):', path):
+            return True
+        return False
+    
+    @staticmethod
+    def resolve_location(path: str):
+        '''
+        Perform realpath on non-remote path, resolving its real location that
+        could be safely fed to rclone.
+        '''
+        if API.is_remote_path(path):
+            return path
+        return os.path.realpath(path)
+
+    @staticmethod
+    def format_location(path: str):
+        '''
+        Perform abspath on non-remote path.
+        '''
+        if API.is_remote_path(path):
+            return path
+        return os.path.abspath(path)
+
+    @staticmethod
     def __is_src_checkable(src_path: str):
-        # Consider remote path not directly checkable in DSL
-        if re.match(r'^([A-Za-z0-9\-_]+):(\\|/)', src_path):
-            return False
-        return True
+        return not API.is_remote_path(src_path)
 
     def get_src_path(self, /, **kwargs: Unpack[SrcCheckKwargs]):
         with self.config(**kwargs):
@@ -256,7 +278,7 @@ class API:
             raise ValueError(
                 'Cannot add unspecified destination repository as backup repo.'
             )
-        self.__repos.append(dst_path)
+        self.__repos.append(API.format_location(dst_path))
 
     def backup(self, /, **kwargs: Unpack[ConfigKwargs]) -> None:
         with self.config(**kwargs):
@@ -284,8 +306,8 @@ class API:
         
         self.__items.append({
             'group': group,
-            'src': src_path,
-            'dst': dst_path,
+            'src': API.format_location(src_path),
+            'dst': API.format_location(dst_path),
             'options': options
         })
 
