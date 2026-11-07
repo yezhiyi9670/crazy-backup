@@ -133,9 +133,11 @@ def cmd_run(args: argparse.Namespace):
         print(f'  {json_display(repo)}: {"true" if check_result else "false"}')
     unavailable_dests = checker.get_out_of_repo_dests(all_info['dests'], existent_repos)
 
-    print('source_existence_checks:')
+    print('src_existence_checks:')
     src_to_existence: dict[str, bool] = {}
     for item in all_info['items']:
+        if item['group'] not in filtered_groups:
+            continue
         src = item['src']
         if src in src_to_existence:
             continue
@@ -146,6 +148,8 @@ def cmd_run(args: argparse.Namespace):
     availables: list[BackupItem] = []
     group_to_available: dict[Optional[str], int] = {}
     for item in all_info['items']:
+        if item['group'] not in filtered_groups:
+            continue
         group_to_available.setdefault(item['group'], 0)
         if not src_to_existence.get(item['src'], False):
             continue
