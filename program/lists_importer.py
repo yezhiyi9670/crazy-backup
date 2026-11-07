@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 from typing import Any, TypedDict
 
-from checker import get_in_dest_dests, get_in_dest_repos, get_in_repo_repos, get_out_of_repo_dests
+from checker import get_in_dest_dests, get_in_dest_repos, get_in_repo_repos, get_out_of_repo_dests, get_toolkit_containing_repos
 
 DSL_FOLDER = os.path.join(os.path.dirname(__file__), '..', 'list.d')
 DSL_SUFFIX = '.list.py'
@@ -89,6 +89,22 @@ def enroll_and_get_all() -> AllInfo:
             print('       -', repo, file=sys.stderr)
         print(file=sys.stderr)
         raise ValueError('Fatal misconfiguration: In-destination repos found. See previous logs for more info.')
+
+    toolkit_containing_repos = get_toolkit_containing_repos(list(dests), api.declared_repos())
+    if len(toolkit_containing_repos) > 0:
+        print(
+            'FATAL: The following backup repos contains the toolkit itself.' "\n"
+            '       This may result in overwriting.',
+            file=sys.stderr
+        )
+        for repo in toolkit_containing_repos:
+            print('       -', repo, file=sys.stderr)
+        print(
+            '       (help: DO NOT run the backed-up copy of the backup tool. Copy it elsewhere or run the original one)',
+            file=sys.stderr
+        )
+        print(file=sys.stderr)
+        raise ValueError('Fatal misconfiguration: Attempted to run inside a backup repo. See previous logs for more info.')
 
     in_dest_dests = get_in_dest_dests(list(dests), api.declared_repos())
     if len(in_dest_dests) > 0:

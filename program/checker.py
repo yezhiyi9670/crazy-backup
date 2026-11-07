@@ -32,3 +32,10 @@ def get_in_repo_repos(dests: Sequence[str], repos: Sequence[str]):
         if repo_set.intersection(Path(repo).parents):
             ret.append(repo)
     return ret
+
+def get_toolkit_containing_repos(dests: Sequence[str], repos: Sequence[str]):
+    ret: list[str] = []
+    for repo in repos:
+        if Path(repo) in Path(__file__).parents:
+            ret.append(repo)
+    return ret
