@@ -270,7 +270,7 @@ def cmd_repocheck(args: argparse.Namespace):
     # Trace all repo and dest paths back to the outermost possible repo
     meaningful_paths_set = set()
     for cd in repo_paths + dest_paths:
-        junctions = set(cd.parents).intersection(repo_set)
+        junctions = set([cd, *cd.parents]).intersection(repo_set)
         if len(junctions) == 0:
             continue
         outermost = min(junctions, key=lambda p: len(p.parts))

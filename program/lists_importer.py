@@ -88,6 +88,7 @@ def enroll_and_get_all() -> AllInfo:
             '         (help: if you mean to backup to those paths, use `api.repo()` to declare repos that contain them)',
             file=sys.stderr
         )
+        print(file=sys.stderr)
     return {
         'items': api.declared_items(),
         'repos': api.declared_repos(),
