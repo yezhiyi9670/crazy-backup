@@ -87,6 +87,8 @@ def rclone_check_exists(path: str):
     '''
     Check whether a possibly-remote path exists by invoking rclone.
     '''
+    if not API.is_remote_path(path):
+        return os.path.exists(path)
     proc = subprocess.run([
         'rclone', 'lsf', path
     ], capture_output=True)
