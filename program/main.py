@@ -1,14 +1,17 @@
 import argparse
 import fnmatch
+import os
 import subprocess
 import sys
 import traceback
 import json
 from typing import Any, Optional
+from pathlib import Path
 
 from api import API, BackupItem
 import checker
 import lists_importer
+import prompt
 
 def filter_by_wildcards(items: list[str], filter: list[str]):
     if len(filter) == 0:
@@ -113,41 +116,12 @@ def cmd_run(args: argparse.Namespace):
         for i, group in enumerate(filtered_groups):
             print(f'  {i+1}: [{json_display(group)}, {group_to_total[group]}]', file=sys.stderr)
         print(file=sys.stderr)
-        pick_spec = input('#[?] Pick groups (e.g. 1,3-5,9): ')
-        picked_groups = set()
-        pick_specs = [ s.strip() for s in pick_spec.replace(';', ',').split(',') if s.strip() != '' ]
-        for spec in pick_specs:
-            def parseint_safe(s: str):
-                if s == '':
-                    return -1
-                try:
-                    return int(s)
-                except ValueError:
-                    return '?'
-            segments = [ parseint_safe(s) for s in spec.replace('–', '-').split('-') ]
-            if len(segments) not in [1, 2] or '?' in segments:
-                raise ValueError(f'Number or number range not understood: {spec}')
-            if len(segments) == 1:
-                num = segments[0]
-                assert isinstance(num, int)
-                if num <= 0 or num > len(filtered_groups):
-                    raise ValueError(f'Number out of range: {num}')
-                picked_groups.add(filtered_groups[num-1])
-            if len(segments) == 2:
-                assert isinstance(segments[0], int) and isinstance(segments[1], int)
-                if segments[0] != -1 and segments[1] != -1 and not (segments[0] <= segments[1]):
-                    raise ValueError(f'Reversed range: {spec}')
-                begin = 1 if segments[0] == -1 else max(segments[0], 1)
-                end = len(filtered_groups) if segments[1] == -1 else min(segments[1], len(filtered_groups))
-                for num in range(begin, end + 1, 1):
-                    picked_groups.add(filtered_groups[num-1])
-        filtered_groups = [ group for group in filtered_groups if group in picked_groups ]
+        filtered_groups = prompt.pick_items(filtered_groups, '#[?] Pick groups (e.g. 1,3-5,9): ', '#[!] ')
+        print(file=sys.stderr)
         if len(filtered_groups) == 0:
             print('Error: Nothing selected. Aborting', file=sys.stderr)
             return 4
-            
 
-    print()
     print('#==> Performing existence checks. Nothing will be changed in this stage.')
 
     print('repo_existence_checks:')
@@ -199,68 +173,97 @@ def cmd_run(args: argparse.Namespace):
         return 2
     
     if not args.yes and not args.simulate:
-        while True:
-            try:
-                response = input(f'#[?] Proceed {len(availables)} candidates? [y/n]: ')
-            except EOFError:
-                print(file=sys.stderr)
-                return 2
-            if response[0:1].lower() == 'y':
-                print()
-                break
-            elif response[0:1].lower() == 'n':
-                return 2
-            else:
-                print('#[!] Invalid response.', file=sys.stderr)
+        if prompt.yes_no(f'#[?] Proceed {len(availables)} candidates? [y/n]: ', None, '#[!] Invalid response.'):
+            print(file=sys.stderr)
+        else:
+            print(file=sys.stderr)
+            return 2
     
     print('#==> Performing actual actions.')
-    success = 0
-    fail = 0
-    failed_items: list[BackupItem] = []
-    if args.simulate:
-        print('would_run:')
-    for i, item in enumerate(availables):
-        src_resolved = API.resolve_location(item['src'])
-        dst_resolved = API.resolve_location(item['dst'])
-        options = item['options']
-        option_args = API.rclone_option_args(options)
-        option_args += [ '--delete-during', '--progress' ]
+    while True:
+        success = 0
+        fail = 0
+        failed_items: list[BackupItem] = []
         if args.simulate:
-            print('  - [')
-            print(f"      'rclone', 'sync',")
-            print(f"      {''.join([ json_display(arg) + ', ' for arg in option_args ])}")
-            print(f"      {json_display(src_resolved)},")
-            print(f"      {json_display(dst_resolved)}")
-            print('    ]')
-        else:
-            print(f'================ {i+1}/{len(availables)} ================', file=sys.stderr)
-            print(f'[Resolved src]: {src_resolved}')
-            print(f'[Resolved dst]: {dst_resolved}')
-            rclone_cmd = [ 'rclone', 'sync', *option_args, src_resolved, dst_resolved ]
-            proc = subprocess.run(rclone_cmd, stdout=sys.stderr, stderr=sys.stderr)
-            if proc.returncode == 0:
-                print('[Verdict]: Success', file=sys.stderr)
-                success += 1
+            print('would_run:')
+        for i, item in enumerate(availables):
+            src_resolved = API.resolve_location(item['src'])
+            dst_resolved = API.resolve_location(item['dst'])
+            options = item['options']
+            option_args = API.rclone_option_args(options)
+            option_args += [ '--delete-during', '--progress' ]
+            if args.simulate:
+                print('  - [')
+                print(f"      'rclone', 'sync',")
+                print(f"      {''.join([ json_display(arg) + ', ' for arg in option_args ])}")
+                print(f"      {json_display(src_resolved)},")
+                print(f"      {json_display(dst_resolved)}")
+                print('    ]')
             else:
-                print('[Verdict]: Failure', file=sys.stderr)
-                print(f'[Return code]: {proc.returncode}', file=sys.stderr)
-                fail += 1
-                failed_items.append(item)
-            print(file=sys.stderr)
+                print(f'================ {i+1}/{len(availables)} ================', file=sys.stderr)
+                print(f'[Resolved src]: {src_resolved}')
+                print(f'[Resolved dst]: {dst_resolved}')
+                rclone_cmd = [ 'rclone', 'sync', *option_args, src_resolved, dst_resolved ]
+                proc = subprocess.run(rclone_cmd, stdout=sys.stderr, stderr=sys.stderr)
+                if proc.returncode == 0:
+                    print('[Verdict]: Success', file=sys.stderr)
+                    success += 1
+                else:
+                    print('[Verdict]: Failure', file=sys.stderr)
+                    print(f'[Return code]: {proc.returncode}', file=sys.stderr)
+                    fail += 1
+                    failed_items.append(item)
+                print(file=sys.stderr)
 
-    print('summary:')
-    print(f'  success: {success}')
-    print(f'  failure: {fail}')
-    if fail > 0:
-        print('failed_items:')
-        for item in failed_items:
-            print(f'  - group: {json_display(item['group'])}')
-            print(f'    src: {json_display(item['src'])}')
-            print(f'    dst: {json_display(item['dst'])}')
-            print(f'    options: {json_display(item['options'])}')
-        return 1000 + fail
+        print(f'================ Finish ================', file=sys.stderr)
+        print('summary:')
+        print(f'  total: {success + fail}')
+        print(f'  success: {success}')
+        print(f'  failure: {fail}')
+        if fail > 0:
+            print('failed_items:')
+            for item in failed_items:
+                print('  - src:', json_display(item['src']))
+                if API.format_location(item['src']) != API.resolve_location(item['src']):
+                    print('    src_resolves_to:', json_display(API.resolve_location(item['src'])))
+                print('    dst:', json_display(item['dst']))
+                if API.format_location(item['dst']) != API.resolve_location(item['dst']):
+                    print('    dst_resolves_to:', json_display(API.resolve_location(item['dst'])))
+                print('    options:', json_display(dict(item['options'])))
+                print('    group:', json_display(item['group']))
+            print()
+            if args.ask_retry and prompt.yes_no('#[?] Retry failed items? [y/n]: ', None, '#[!] Invalid response'):
+                availables = failed_items
+                print(file=sys.stderr)
+            else:
+                print(file=sys.stderr)
+                return 1000 + fail
+        else:
+            break
     
+    print()
     return 0
+
+def cmd_repocheck(args: argparse.Namespace):
+    all_info = lists_importer.enroll_and_get_all()
+    print('repo_existence_checks:')
+    existent_repos: list[str] = []
+    for repo in all_info['repos']:
+        if API.is_remote_path(repo):
+            continue
+        check_result = os.path.exists(repo)
+        if check_result:
+            existent_repos.append(repo)
+        print(f'  {json_display(repo)}: {"True" if check_result else "False"}')
+    
+    # def traverse(cd: Path):
+        
+
+    # dest_paths = list(map(Path, all_info['dests']))
+    # print('repo_to_stray_inodes:')
+    # for repo in existent_repos:
+    #     print(f'  {json_display(repo)}:')
+        
 
 def main():
     parser = argparse.ArgumentParser(
@@ -301,6 +304,11 @@ def main():
         help="Interactively pick groups before checking anything."
     )
     sub.add_argument(
+        "--ask-retry", "-r",
+        action='store_true',
+        help="Prompt whether to retry when some items are unsuccessful."
+    )
+    sub.add_argument(
         "--simulate", "--dry-run", "-s",
         action='store_true',
         help="In actual execution phase, show what commands are about to be executed without executing."
@@ -310,6 +318,12 @@ def main():
         nargs='*',
         help="Filter groups. Supports wildcard."
     )
+
+    sub = subparsers.add_parser(
+        "repocheck",
+        help="Check repo directories for any stray non-destination folders in them. Supports only non-remote repos.",
+    )
+    sub.set_defaults(func=cmd_repocheck)
 
     args = parser.parse_args()
     return args.func(args)
