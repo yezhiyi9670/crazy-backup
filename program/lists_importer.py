@@ -3,7 +3,7 @@ import os
 import importlib
 from pathlib import Path
 import sys
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from checker import get_in_dest_dests, get_in_dest_repos, get_in_repo_repos, get_out_of_repo_dests
 
@@ -70,10 +70,13 @@ def enroll_and_get_all() -> AllInfo:
     
     dests = set()
     groups = set()
+    group_list: list[Any] = []  # Preserves order
     
     for item in api.declared_items():
         dests.add(item['dst'])
-        groups.add(item['group'])
+        if item['group'] not in groups:
+            group_list.append(item['group'])
+            groups.add(item['group'])
 
     in_dest_repos = get_in_dest_repos(list(dests), api.declared_repos())
     if len(in_dest_repos) > 0:
@@ -128,5 +131,5 @@ def enroll_and_get_all() -> AllInfo:
         'items': api.declared_items(),
         'repos': api.declared_repos(),
         'dests': list(dests),
-        'groups': list(groups),
+        'groups': group_list,
     }
