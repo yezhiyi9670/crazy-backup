@@ -250,6 +250,34 @@ class API:
                 f'DSL-internal APIs cannot check remote path: "{src_path}"'
             )
         return host_path_exists(src_path)
+    def src_isdir(self, /, **kwargs: Unpack[SrcCheckKwargs]) -> bool:
+        with self.config(**kwargs):
+            return self.__src_isdir()
+    def __src_isdir(self) -> bool:
+        src_path = self.__get_src_path()
+        if src_path is None:
+            raise ValueError(
+                'Cannot check existence of unspecified source path.'
+            )
+        if not self.__is_src_checkable(src_path):
+            raise ValueError(
+                f'DSL-internal APIs cannot check remote path: "{src_path}"'
+            )
+        return os.path.isdir(src_path)
+    def src_isfile(self, /, **kwargs: Unpack[SrcCheckKwargs]) -> bool:
+        with self.config(**kwargs):
+            return self.__src_isfile()
+    def __src_isfile(self) -> bool:
+        src_path = self.__get_src_path()
+        if src_path is None:
+            raise ValueError(
+                'Cannot check existence of unspecified source path.'
+            )
+        if not self.__is_src_checkable(src_path):
+            raise ValueError(
+                f'DSL-internal APIs cannot check remote path: "{src_path}"'
+            )
+        return os.path.isfile(src_path)
     def src_listdir(self, /, **kwargs: Unpack[SrcCheckKwargs]) -> list[str]:
         with self.config(**kwargs):
             return self.__src_listdir()
