@@ -286,6 +286,9 @@ def cmd_repocheck(args: argparse.Namespace):
 
     def traverse(cd: Path, recv_strays: list[str], spec: str='.'):
         if cd not in meaningful_paths_set:
+            if cd.name.startswith('.') and cd.is_file():
+                # Ignore regular dotfiles (but not dotdirs)
+                return
             # Collect this path as stray. No need to further traverse.
             recv_strays.append(spec + ('/' if cd.is_dir() else ''))
             return
