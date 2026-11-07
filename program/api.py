@@ -316,11 +316,7 @@ class API:
             raise ValueError(
                 f'Cannot declare backup "{src_path}" -> "{dst_path}" with unspecified dst path.'
             )
-        if not self.__src_exists():
-            raise ValueError(
-                f'Cannot declare backup "{src_path}" -> "{dst_path}" whose src path does not exist.'
-            )
-        
+
         self.__items.append({
             'group': group,
             'src': API.format_location(src_path),
