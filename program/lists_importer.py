@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 from typing import TypedDict
 
-from checker import get_out_of_repo_dests
+from checker import get_in_dest_dests, get_in_dest_repos, get_in_repo_repos, get_out_of_repo_dests
 
 DSL_FOLDER = os.path.join(os.path.dirname(__file__), '..', 'list.d')
 DSL_SUFFIX = '.list.py'
@@ -75,6 +75,41 @@ def enroll_and_get_all() -> AllInfo:
         dests.add(item['dst'])
         groups.add(item['group'])
 
+    in_dest_repos = get_in_dest_repos(list(dests), api.declared_repos())
+    if len(in_dest_repos) > 0:
+        print(
+            'FATAL: The following backup repos are inside at least one of the destinations.' "\n"
+            '       This is prohibited since data overwriting tug war could happen.',
+            file=sys.stderr
+        )
+        for repo in in_dest_repos:
+            print('       -', repo, file=sys.stderr)
+        print(file=sys.stderr)
+        raise ValueError('Fatal misconfiguration: In-destination repos found. See previous logs for more info.')
+
+    in_dest_dests = get_in_dest_dests(list(dests), api.declared_repos())
+    if len(in_dest_dests) > 0:
+        print(
+            'FATAL: The following destinations are inside other destinations.' "\n"
+            '       This is prohibited since data overwriting tug war could happen.',
+            file=sys.stderr
+        )
+        for dest in in_dest_dests:
+            print('       -', dest, file=sys.stderr)
+        print(file=sys.stderr)
+        raise ValueError('Fatal misconfiguration: In-destination destinations found. See previous logs for more info.')
+
+    in_repo_repos = get_in_repo_repos(list(dests), api.declared_repos())
+    if len(in_repo_repos) > 0:
+        print(
+            'WARNING: The following backup repos are inside other repos.' "\n"
+            '         This works, but probably signals misconfiguration.',
+            file=sys.stderr
+        )
+        for repo in in_repo_repos:
+            print('         -', repo, file=sys.stderr)
+        print(file=sys.stderr)
+        
     out_of_repo_dests = get_out_of_repo_dests(list(dests), api.declared_repos())
     if len(out_of_repo_dests) > 0:
         print(
