@@ -5,7 +5,7 @@ import subprocess
 import sys
 import traceback
 import json
-from typing import Any, Optional
+from typing import Any, Literal, Optional, Union
 from pathlib import Path
 
 from api import API, BackupItem
@@ -93,6 +93,31 @@ def rclone_check_exists(path: str):
         'rclone', 'lsf', path
     ], capture_output=True)
     return proc.returncode == 0
+
+def rclone_check_path_type(resolved_path: str) -> Union[Literal['file'], Literal['dir'], Literal['none']]:
+    if not API.is_remote_path(resolved_path):
+        if not os.path.exists(resolved_path):
+            return "none"
+        if os.path.isdir(resolved_path):
+            return "dir"
+        return "file"
+    
+    cmd = ["rclone", "lsjson", "--stat", "--no-modtime", "--no-mimetype", resolved_path]
+    
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+
+    if result.returncode != 0:
+        return "none"
+
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return "none"
+
+    if data.get("IsDir") is True:
+        return "dir"
+    else:
+        return "file"
 
 def cmd_run(args: argparse.Namespace):
     if args.yes and args.no:
@@ -195,28 +220,50 @@ def cmd_run(args: argparse.Namespace):
         for i, item in enumerate(availables):
             src_resolved = API.resolve_location(item['src'])
             dst_resolved = API.resolve_location(item['dst'])
+            src_type = rclone_check_path_type(src_resolved)
             options = item['options']
-            option_args = API.rclone_option_args(options)
-            option_args += [ '--delete-during', '--progress' ]
+            dir_option_args = API.rclone_option_args(options)
+            dir_option_args += [ '--delete-during', '--progress' ]
+            file_option_args = [ '--progress' ]
             if args.simulate:
-                print('  - [')
-                print(f"      'rclone', 'sync',")
-                print(f"      {''.join([ json_display(arg) + ', ' for arg in option_args ])}")
-                print(f"      {json_display(src_resolved)},")
-                print(f"      {json_display(dst_resolved)}")
-                print('    ]')
+                if src_type != 'none':
+                    print('  - [')
+                    print(f"      'rclone', '{ 'sync' if src_type == 'dir' else 'copyto' }',")
+                    print(f"      {''.join([
+                        json_display(arg) + ', '
+                        for arg in (dir_option_args if src_type == 'dir' else file_option_args)
+                    ])}")
+                    print(f"      {json_display(src_resolved)},")
+                    print(f"      {json_display(dst_resolved)}")
+                    print('    ]')
+                    success += 1
+                else:
+                    print('  - error: "src_type_check_failed"')
+                    print('    src_resolves_to:', json_display(src_resolved))
+                    fail += 1
             else:
                 print(f'================ {i+1}/{len(availables)} ================', file=sys.stderr)
                 print(f'[Resolved src]: {src_resolved}')
                 print(f'[Resolved dst]: {dst_resolved}')
-                rclone_cmd = [ 'rclone', 'sync', *option_args, src_resolved, dst_resolved ]
-                proc = subprocess.run(rclone_cmd, stdout=sys.stderr, stderr=sys.stderr)
-                if proc.returncode == 0:
-                    print('[Verdict]: Success', file=sys.stderr)
-                    success += 1
+                if src_type != 'none':
+                    rclone_cmd = [
+                        'rclone',
+                        ('sync' if src_type == 'dir' else 'copyto'),
+                        *(dir_option_args if src_type == 'dir' else file_option_args),
+                        src_resolved, dst_resolved
+                    ]
+                    proc = subprocess.run(rclone_cmd, stdout=sys.stderr, stderr=sys.stderr)
+                    if proc.returncode == 0:
+                        print('[Verdict]: Success', file=sys.stderr)
+                        success += 1
+                    else:
+                        print('[Verdict]: Failure', file=sys.stderr)
+                        print(f'[Return code]: {proc.returncode}', file=sys.stderr)
+                        fail += 1
+                        failed_items.append(item)
                 else:
                     print('[Verdict]: Failure', file=sys.stderr)
-                    print(f'[Return code]: {proc.returncode}', file=sys.stderr)
+                    print('[Reason]: Failed to check src type', file=sys.stderr)
                     fail += 1
                     failed_items.append(item)
                 print(file=sys.stderr)
