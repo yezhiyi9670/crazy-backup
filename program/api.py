@@ -278,6 +278,17 @@ class API:
                 f'DSL-internal APIs cannot check remote path: "{src_path}"'
             )
         return open(src_path, 'r', encoding='utf-8').read()
+    def src_readflatlist(self, /, **kwargs: Unpack[SrcCheckKwargs]) -> list[str]:
+        with self.config(**kwargs):
+            return self.__src_readflatlist()
+    def __src_readflatlist(self) -> list[str]:
+        content = self.__src_readtext()
+        flatlist = [
+            s.strip()
+            for s in content.split("\n")
+            if s.strip() != '' and s.strip()[0:1] != '#'
+        ]
+        return flatlist
 
     def get_dst_path(self, /, **kwargs: Unpack[DstCheckKwargs]):
         with self.config(**kwargs):
