@@ -130,7 +130,7 @@ def cmd_run(args: argparse.Namespace):
         check_result = rclone_check_exists(repo)
         if check_result:
             existent_repos.append(repo)
-        print(f'  {json_display(repo)}: {"True" if check_result else "False"}')
+        print(f'  {json_display(repo)}: {"true" if check_result else "false"}')
     unavailable_dests = checker.get_out_of_repo_dests(all_info['dests'], existent_repos)
 
     print('source_existence_checks:')
@@ -141,7 +141,7 @@ def cmd_run(args: argparse.Namespace):
             continue
         check_result = rclone_check_exists(src)
         src_to_existence[src] = check_result
-        print(f'  {json_display(src)}: {"True" if check_result else "False"}')
+        print(f'  {json_display(src)}: {"true" if check_result else "false"}')
 
     availables: list[BackupItem] = []
     group_to_available: dict[Optional[str], int] = {}
@@ -219,7 +219,8 @@ def cmd_run(args: argparse.Namespace):
         print('summary:')
         print(f'  total: {success + fail}')
         print(f'  success: {success}')
-        print(f'  failure: {fail}')
+        if fail > 0:
+            print(f'  failure: {fail}')
         if fail > 0:
             print('failed_items:')
             for item in failed_items:
@@ -246,24 +247,66 @@ def cmd_run(args: argparse.Namespace):
 
 def cmd_repocheck(args: argparse.Namespace):
     all_info = lists_importer.enroll_and_get_all()
+    filtered_repos = filter_by_wildcards(all_info['repos'], args.repos)
+
     print('repo_existence_checks:')
     existent_repos: list[str] = []
-    for repo in all_info['repos']:
+    for repo in filtered_repos:
         if API.is_remote_path(repo):
             continue
         check_result = os.path.exists(repo)
         if check_result:
             existent_repos.append(repo)
-        print(f'  {json_display(repo)}: {"True" if check_result else "False"}')
-    
-    # def traverse(cd: Path):
-        
+        print(f'  {json_display(repo)}: {"true" if check_result else "false"}')
+    print()
 
-    # dest_paths = list(map(Path, all_info['dests']))
-    # print('repo_to_stray_inodes:')
-    # for repo in existent_repos:
-    #     print(f'  {json_display(repo)}:')
-        
+    # FIXME: This whole thing can still be vastly optimized, but not needed for now.
+    
+    repo_paths = list(map(Path, existent_repos))
+    dest_paths = list(map(Path, all_info['dests']))
+    repo_set = set(repo_paths)
+    dest_set = set(dest_paths)
+
+    # Trace all repo and dest paths back to the outermost possible repo
+    meaningful_paths_set = set()
+    for cd in repo_paths + dest_paths:
+        junctions = set(cd.parents).intersection(repo_set)
+        if len(junctions) == 0:
+            continue
+        outermost = min(junctions, key=lambda p: len(p.parts))
+        while True:
+            if cd in meaningful_paths_set:
+                break
+            meaningful_paths_set.add(cd)
+            if cd == outermost:
+                break
+            if cd == cd.parent:
+                break
+            cd = cd.parent
+
+    def traverse(cd: Path, recv_strays: list[str], spec: str='.'):
+        if cd not in meaningful_paths_set:
+            # Collect this path as stray. No need to further traverse.
+            recv_strays.append(spec + ('/' if cd.is_dir() else ''))
+            return
+        if not cd.is_dir():
+            return
+        if cd in dest_set:
+            # Dest dirs are meant to be opaque.
+            return
+        for subdir in cd.iterdir():
+            traverse(subdir, recv_strays, spec + '/' + subdir.name)
+
+    print('repo_to_stray_inodes:')
+    for repo in existent_repos:
+        strays = []
+        traverse(Path(repo), strays)
+        if len(strays) > 0:
+            print(f'  {json_display(repo)}:')
+            for stray in strays:
+                print(f'    - {json_display(stray)}')
+    
+    return 0
 
 def main():
     parser = argparse.ArgumentParser(
@@ -281,6 +324,17 @@ def main():
         "files",
         nargs='*',
         help="The DSL file names to show. Supports wildcard."
+    )
+
+    sub = subparsers.add_parser(
+        "ls",
+        help="Show available backup groups.",
+    )
+    sub.set_defaults(func=cmd_ls)
+    sub.add_argument(
+        "groups",
+        nargs='*',
+        help="Filter groups. Supports wildcard."
     )
 
     sub = subparsers.add_parser(
@@ -324,6 +378,11 @@ def main():
         help="Check repo directories for any stray non-destination folders in them. Supports only non-remote repos.",
     )
     sub.set_defaults(func=cmd_repocheck)
+    sub.add_argument(
+        "repos",
+        nargs='*',
+        help="Filter repos by absolute path. Supports wildcard."
+    )
 
     args = parser.parse_args()
     return args.func(args)
