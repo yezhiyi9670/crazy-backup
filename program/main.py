@@ -390,8 +390,8 @@ def handle_normal_rclone_item(
     simulate: bool
 ):
     dir_option_args = API.rclone_option_args(options)
-    dir_option_args += [ '--delete-during', '--progress' ]
-    file_option_args = [ '--progress' ]
+    dir_option_args += [ '--delete-during', '--multi-thread-streams=6', '--progress' ]
+    file_option_args = [ '--multi-thread-streams=6', '--progress' ]
     if simulate:
         print('  - [')
         print(f"      'rclone', '{ 'sync' if src_type == 'dir' else 'copyto' }',")
