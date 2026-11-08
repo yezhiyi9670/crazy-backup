@@ -78,7 +78,7 @@ _EMPTY_OPTIONS: BackupOptions = {}
 
 _DEFAULT_RESOLVED_OPTIONS: ResolvedBackupOptions = {
     'links': 'convert',
-    'exclude': [ 'node_modules/', '__pycache__/', '.venv/' ],
+    'exclude': [ 'node_modules/', '__pycache__/', '.venv/', 'cargo_target/' ],
 }
 
 _DEFAULT_CONFIG: ResolvedConfig = {

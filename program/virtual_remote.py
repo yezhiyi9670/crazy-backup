@@ -8,7 +8,7 @@ import atexit
 
 from api import ResolvedBackupOptions
 from lists_importer import AllInfo
-from prompt import json_display
+from utils import create_named_temp_yml, json_display, yaml_metadata_dump
 
 '''
 A context var consumed by this module.
@@ -35,10 +35,8 @@ def virtual_resolve_path(path: str):
         list_context = c_AllInfo.get()
         if list_context is None:
             return '/tmp/fakepath.yml'
-        tmp_file = tempfile.NamedTemporaryFile(mode='w+', delete=False, suffix='.yml')
-        tmp_path = tmp_file.name
-        atexit.register(os.unlink, tmp_path)
-        ruyaml.YAML().dump(list_context, tmp_file)
+        tmp_file, tmp_path = create_named_temp_yml()
+        yaml_metadata_dump(list_context, tmp_file)
         return tmp_path
     return path
 

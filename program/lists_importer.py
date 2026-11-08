@@ -8,7 +8,7 @@ from typing import Any, TypedDict
 
 from ruyaml import Optional
 
-from checker import get_in_dest_dests, get_in_dest_repos, get_in_repo_repos, get_out_of_repo_dests, get_toolkit_containing_repos
+from checker import get_in_dest_dests, get_in_dest_repos, get_in_repo_repos, get_out_of_repo_dests, get_toolkit_containing_repos, AllInfo
 
 DSL_FOLDER = os.path.join(os.path.dirname(__file__), '..', 'list.d')
 DSL_SUFFIX = '.list.py'
@@ -59,12 +59,6 @@ def enroll(api: API, files: list[str]):
             raise
         finally:
             sys.modules.pop(module_name, None)
-
-class AllInfo(TypedDict):
-    items: list[BackupItem]
-    dests: list[str]
-    repos: list[str]
-    groups: list[str]
 
 def enroll_and_get_all() -> AllInfo:
     files = list_files()

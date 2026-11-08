@@ -1,12 +1,23 @@
+import atexit
+from io import StringIO
 import json
+import os
 import sys
+import tempfile
 from typing import Literal, TypeVar, Union, Any
+
+import ruyaml
 
 
 T = TypeVar('T')
 
 def json_display(object: Any):
     return json.dumps(object, ensure_ascii=False)
+
+def yaml_metadata_dump(object: Any, stream: Any):
+    yaml = ruyaml.YAML()
+    yaml.width = 10240
+    yaml.dump(object, stream)
 
 def pick_items(items: list[T], prompt='', error_prefix='') -> list[T]:
     '''
@@ -66,3 +77,9 @@ def yes_no(prompt='', default: Union[Literal[True], Literal[False], None] = None
             return default
         else:
             print(error_text, file=sys.stderr)
+
+def create_named_temp_yml():
+    tmp_file = tempfile.NamedTemporaryFile(mode='w+', delete=False, suffix='.yml')
+    tmp_path = tmp_file.name
+    atexit.register(os.unlink, tmp_path)
+    return tmp_file, tmp_path

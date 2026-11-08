@@ -6,15 +6,23 @@ import subprocess
 import sys
 import traceback
 import json
-from typing import Any, Literal, Optional, Union
+from typing import Any, Literal, Optional, Set, Tuple, TypedDict, Union
 from pathlib import Path
 
-from api import API, BackupItem, ResolvedBackupOptions
+import ruyaml
+
+from api import API, BackupItem, ResolvedBackupOptions, _DEFAULT_RESOLVED_OPTIONS
 import checker
 import lists_importer
-import prompt
+import utils
 from virtual_remote import handle_virtual_item, is_virtual_path, virtual_check_exists, virtual_check_path_type, virtual_resolve_path, c_AllInfo
-from prompt import json_display
+from utils import create_named_temp_yml, json_display, yaml_metadata_dump
+
+class MetadataUpdateItem(TypedDict):
+    d_metadata_update: Literal[True]
+    src: str
+    dst: str
+    repo: str
 
 def filter_by_wildcards(items: list[str], filter: list[str]):
     if len(filter) == 0:
@@ -161,7 +169,7 @@ def cmd_run_inner(args: argparse.Namespace):
         for i, group in enumerate(filtered_groups):
             print(f'  {i+1}: [{json_display(group)}, {group_to_total[group]}]', file=sys.stderr)
         print(file=sys.stderr)
-        filtered_groups = prompt.pick_items(filtered_groups, '#[?] Pick groups (e.g. 1,3-5,9): ', '#[!] ')
+        filtered_groups = utils.pick_items(filtered_groups, '#[?] Pick groups (e.g. 1,3-5,9): ', '#[!] ')
         print(file=sys.stderr)
         if len(filtered_groups) == 0:
             print('Error: Nothing selected. Aborting', file=sys.stderr)
@@ -189,9 +197,15 @@ def cmd_run_inner(args: argparse.Namespace):
         src = item['src']
         if src in src_to_existence:
             continue
-        check_result = rclone_check_exists(src)
+        if not args.save_metadata_only:
+            check_result = rclone_check_exists(src)
+        else:
+            check_result = True
         src_to_existence[src] = check_result
-        print(f'  {json_display(src)}: {"true" if check_result else "false"}')
+        if not args.save_metadata_only:
+            print(f'  {json_display(src)}: {"true" if check_result else "false"}')
+        else:
+            print(f'  {json_display(src)}: "skipped"')
 
     availables: list[BackupItem] = []
     group_to_available: dict[Optional[str], int] = {}
@@ -225,32 +239,85 @@ def cmd_run_inner(args: argparse.Namespace):
         return 2
     
     if not args.yes and not args.simulate:
-        if prompt.yes_no(f'#[?] Proceed {len(availables)} candidates? [y/n]: ', None, '#[!] Invalid response.'):
+        if utils.yes_no(f'#[?] Proceed {len(availables)} candidates? [y/n]: ', None, '#[!] Invalid response.'):
             print(file=sys.stderr)
         else:
             print(file=sys.stderr)
             return 2
     
     print('#==> Performing actual actions.')
+    touched_repos = checker.get_repos_touched_by_items(existent_repos, availables)
+    print('touched_repos:')
+    for repo in touched_repos:
+        print('  -', json_display(repo))
+    print()
+    repo_to_update: dict[str, MetadataUpdateItem] = {}
+    meaningful_paths = checker.get_dest_in_repo_meaningful_paths(touched_repos, all_info)
+    dest_set = set(map(Path, all_info['dests']))
+    for repo in touched_repos:
+        if args.simulate:
+            tmp_path = '/tmp/fakepath.yml'
+        else:
+            mapping, strays = checker.get_repo_mapping_and_strays(repo, all_info, dest_set, meaningful_paths)
+            repo_metadata = {
+                'mapping': mapping,
+                'strays': strays,
+            }
+            tmp_file, tmp_path = create_named_temp_yml()
+            yaml_metadata_dump(repo_metadata, tmp_file)
+        repo_to_update[repo] = {
+            'd_metadata_update': True,
+            'src': tmp_path,
+            'dst': os.path.abspath(repo + '/' + checker.BACKUP_METADATA_FILE_NAME),
+            'repo': repo
+        }
+
     while True:
         success = 0
         fail = 0
-        failed_items: list[BackupItem] = []
+        failed_backup_items: list[BackupItem] = []
+        failed_metadata_items: list[MetadataUpdateItem] = []
         if args.simulate:
             print('would_run:')
-        for i, item in enumerate(availables):
-            if not args.simulate:
-                print(f'================ {i+1}/{len(availables)} ================', file=sys.stderr)
-            src_resolved = resolve_path(item['src'])
-            dst_resolved = resolve_path(item['dst'])
-            src_type = rclone_check_path_type(src_resolved)
-            options = item['options']
-            if handle_item(src_resolved, dst_resolved, src_type, options, args.simulate):
-                success += 1
+        joint_tasks: list[Union[BackupItem, MetadataUpdateItem]] = [
+            *(availables if not args.save_metadata_only else []),
+            *map(lambda r: repo_to_update[r], touched_repos)
+        ]
+        for i, item in enumerate(joint_tasks):
+            if 'd_metadata_update' not in item:
+                # Backup
+                if not args.simulate:
+                    print(f'================ {i+1}/{len(joint_tasks)} (backup) ================', file=sys.stderr)
+                src_resolved = resolve_path(item['src'])
+                dst_resolved = resolve_path(item['dst'])
+                src_type = rclone_check_path_type(src_resolved)
+                options = item['options']
+                if handle_item(src_resolved, dst_resolved, src_type, options, args.simulate):
+                    success += 1
+                else:
+                    fail += 1
+                    failed_backup_items.append(item)
+                if not args.simulate:
+                    print(file=sys.stderr)
             else:
-                fail += 1
-            if not args.simulate:
-                print(file=sys.stderr)
+                # Metadata
+                src_resolved = resolve_path(item['src'])
+                dst_resolved = resolve_path(item['dst'])
+                if args.simulate:
+                    print('  - action: "update_metadata"')
+                    print('    dst_resolves_to:', json_display(dst_resolved))
+                    success += 1
+                else:
+                    print(f'================ {i+1}/{len(joint_tasks)} (metadata) ================', file=sys.stderr)
+                    src_type = rclone_check_path_type(src_resolved)
+                    options = _DEFAULT_RESOLVED_OPTIONS
+                    if handle_item(src_resolved, dst_resolved, src_type, options, args.simulate):
+                        success += 1
+                    else:
+                        fail += 1
+                        failed_metadata_items.append(item)
+                    print(file=sys.stderr)
+                    
 
         print(f'================ Finish ================', file=sys.stderr)
         print('summary:')
@@ -260,7 +327,7 @@ def cmd_run_inner(args: argparse.Namespace):
             print(f'  failure: {fail}')
         if fail > 0:
             print('failed_items:')
-            for item in failed_items:
+            for item in failed_backup_items:
                 print('  - src:', json_display(item['src']))
                 if API.format_location(item['src']) != resolve_path(item['src']):
                     print('    src_resolves_to:', json_display(resolve_path(item['src'])))
@@ -269,9 +336,21 @@ def cmd_run_inner(args: argparse.Namespace):
                     print('    dst_resolves_to:', json_display(resolve_path(item['dst'])))
                 print('    options:', json_display(dict(item['options'])))
                 print('    group:', json_display(item['group']))
+            for item in failed_metadata_items:
+                print('  - action: "update_metadata"')
+                print('    dst:', json_display(item['dst']))
+                if API.format_location(item['dst']) != resolve_path(item['dst']):
+                    print('    dst_resolves_to:', json_display(resolve_path(item['dst'])))
             print()
-            if args.ask_retry and prompt.yes_no('#[?] Retry failed items? [y/n]: ', None, '#[!] Invalid response'):
-                availables = failed_items
+            if args.ask_retry and utils.yes_no('#[?] Retry failed items? [y/n]: ', None, '#[!] Invalid response'):
+                availables = failed_backup_items
+                touched_repos_by_failed_backups = checker.get_repos_touched_by_items(existent_repos, failed_backup_items)
+                touched_repos_by_failed_metadata = [ item['repo'] for item in failed_metadata_items ]
+                touched_repos = [
+                    repo
+                    for repo in existent_repos
+                    if repo in touched_repos_by_failed_backups or repo in touched_repos_by_failed_metadata
+                ]
                 print(file=sys.stderr)
             else:
                 print(file=sys.stderr)
@@ -357,48 +436,12 @@ def cmd_repocheck(args: argparse.Namespace):
 
     # FIXME: This whole thing can still be vastly optimized, but not needed for now.
     
-    repo_paths = list(map(Path, existent_repos))
-    dest_paths = list(map(Path, all_info['dests']))
-    repo_set = set(repo_paths)
-    dest_set = set(dest_paths)
-
-    # Trace all repo and dest paths back to the outermost possible repo
-    meaningful_paths_set = set()
-    for cd in repo_paths + dest_paths:
-        junctions = set([cd, *cd.parents]).intersection(repo_set)
-        if len(junctions) == 0:
-            continue
-        outermost = min(junctions, key=lambda p: len(p.parts))
-        while True:
-            if cd in meaningful_paths_set:
-                break
-            meaningful_paths_set.add(cd)
-            if cd == outermost:
-                break
-            if cd == cd.parent:
-                break
-            cd = cd.parent
-
-    def traverse(cd: Path, recv_strays: list[str], spec: str='.'):
-        if cd not in meaningful_paths_set:
-            if cd.name.startswith('.') and cd.is_file():
-                # Ignore regular dotfiles (but not dotdirs)
-                return
-            # Collect this path as stray. No need to further traverse.
-            recv_strays.append(spec + ('/' if cd.is_dir() else ''))
-            return
-        if not cd.is_dir():
-            return
-        if cd in dest_set:
-            # Dest dirs are meant to be opaque.
-            return
-        for subdir in cd.iterdir():
-            traverse(subdir, recv_strays, spec + '/' + subdir.name)
+    meaningful_paths = checker.get_dest_in_repo_meaningful_paths(existent_repos, all_info)
+    dest_set = set(map(Path, all_info['dests']))
 
     print('repo_to_stray_inodes:')
     for repo in existent_repos:
-        strays = []
-        traverse(Path(repo), strays)
+        _, strays = checker.get_repo_mapping_and_strays(repo, all_info, dest_set, meaningful_paths)
         if len(strays) > 0:
             print(f'  {json_display(repo)}:')
             for stray in strays:
@@ -464,6 +507,11 @@ def main():
         "--simulate", "--dry-run", "-s",
         action='store_true',
         help="In actual execution phase, show what commands are about to be executed without executing."
+    )
+    sub.add_argument(
+        "--save-metadata-only", "-m",
+        action='store_true',
+        help="Skip all source existence checks. Assume all backup items have been successful and update metadata."
     )
     sub.add_argument(
         "groups",
