@@ -1,8 +1,12 @@
+import json
 import sys
-from typing import Literal, Sequence, TypeVar, Union
+from typing import Literal, TypeVar, Union, Any
 
 
 T = TypeVar('T')
+
+def json_display(object: Any):
+    return json.dumps(object, ensure_ascii=False)
 
 def pick_items(items: list[T], prompt='', error_prefix='') -> list[T]:
     '''

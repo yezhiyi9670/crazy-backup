@@ -1,4 +1,5 @@
 import argparse
+from contextvars import ContextVar
 import fnmatch
 import os
 import subprocess
@@ -8,10 +9,12 @@ import json
 from typing import Any, Literal, Optional, Union
 from pathlib import Path
 
-from api import API, BackupItem
+from api import API, BackupItem, ResolvedBackupOptions
 import checker
 import lists_importer
 import prompt
+from virtual_remote import handle_virtual_item, is_virtual_path, virtual_check_exists, virtual_check_path_type, virtual_resolve_path, c_AllInfo
+from prompt import json_display
 
 def filter_by_wildcards(items: list[str], filter: list[str]):
     if len(filter) == 0:
@@ -25,9 +28,6 @@ def filter_by_wildcards(items: list[str], filter: list[str]):
 def list_dsl_with_filter(filter: list[str]):
     files = lists_importer.list_files()
     return filter_by_wildcards(files, filter)
-
-def json_display(object: Any):
-    return json.dumps(object, ensure_ascii=False)
 
 def cmd_show(args: argparse.Namespace):
     files = list_dsl_with_filter(args.files)
@@ -50,11 +50,11 @@ def cmd_show(args: argparse.Namespace):
         print('items:')
         for item in api.declared_items():
             print('  - src:', json_display(item['src']))
-            if API.format_location(item['src']) != API.resolve_location(item['src']):
-                print('    src_resolves_to:', json_display(API.resolve_location(item['src'])))
+            if API.format_location(item['src']) != resolve_path(item['src']):
+                print('    src_resolves_to:', json_display(resolve_path(item['src'])))
             print('    dst:', json_display(item['dst']))
-            if API.format_location(item['dst']) != API.resolve_location(item['dst']):
-                print('    dst_resolves_to:', json_display(API.resolve_location(item['dst'])))
+            if API.format_location(item['dst']) != resolve_path(item['dst']):
+                print('    dst_resolves_to:', json_display(resolve_path(item['dst'])))
             print('    options:', json_display(dict(item['options'])))
             collective_groups.add(item['group'])
             if item['group'] != file:
@@ -89,18 +89,27 @@ def rclone_check_exists(path: str):
     '''
     if not API.is_remote_path(path):
         return os.path.exists(path)
+    if is_virtual_path(path):
+        return virtual_check_exists(path)
     proc = subprocess.run([
         'rclone', 'lsf', path
     ], capture_output=True)
     return proc.returncode == 0
 
-def rclone_check_path_type(resolved_path: str) -> Union[Literal['file'], Literal['dir'], Literal['none']]:
+def resolve_path(path: str):
+    if is_virtual_path(path):
+        return virtual_resolve_path(path)
+    return API.resolve_location(path)
+
+def rclone_check_path_type(resolved_path: str) -> Union[Literal['file'], Literal['dir'], Literal['none'], Literal['virtual']]:
     if not API.is_remote_path(resolved_path):
         if not os.path.exists(resolved_path):
             return "none"
         if os.path.isdir(resolved_path):
             return "dir"
         return "file"
+    if is_virtual_path(resolved_path):
+        return virtual_check_path_type(resolved_path)
     
     cmd = ["rclone", "lsjson", "--stat", "--no-modtime", "--no-mimetype", resolved_path]
     
@@ -120,12 +129,21 @@ def rclone_check_path_type(resolved_path: str) -> Union[Literal['file'], Literal
         return "file"
 
 def cmd_run(args: argparse.Namespace):
+    all_info = lists_importer.enroll_and_get_all()
+    t_AllInfo = c_AllInfo.set(all_info)
+    try:
+        cmd_run_inner(args)
+    finally:
+        c_AllInfo.reset(t_AllInfo)
+
+def cmd_run_inner(args: argparse.Namespace):
     if args.yes and args.no:
         print('Error: Yes or no?', file=sys.stderr)
         return 1
 
     filter = args.groups
-    all_info = lists_importer.enroll_and_get_all()
+    all_info = c_AllInfo.get()
+    assert all_info is not None, 'Expected c_AllInfo context to be provided.'
     filtered_groups = filter_by_wildcards(all_info['groups'], filter)
     if len(filtered_groups) == 0:
         print('Error: No group filtered. Aborting.', file=sys.stderr)
@@ -154,7 +172,10 @@ def cmd_run(args: argparse.Namespace):
     print('repo_existence_checks:')
     existent_repos: list[str] = []
     for repo in all_info['repos']:
-        check_result = rclone_check_exists(repo)
+        if is_virtual_path(repo):
+            check_result = False
+        else:
+            check_result = rclone_check_exists(repo)
         if check_result:
             existent_repos.append(repo)
         print(f'  {json_display(repo)}: {"true" if check_result else "false"}')
@@ -218,54 +239,17 @@ def cmd_run(args: argparse.Namespace):
         if args.simulate:
             print('would_run:')
         for i, item in enumerate(availables):
-            src_resolved = API.resolve_location(item['src'])
-            dst_resolved = API.resolve_location(item['dst'])
+            if not args.simulate:
+                print(f'================ {i+1}/{len(availables)} ================', file=sys.stderr)
+            src_resolved = resolve_path(item['src'])
+            dst_resolved = resolve_path(item['dst'])
             src_type = rclone_check_path_type(src_resolved)
             options = item['options']
-            dir_option_args = API.rclone_option_args(options)
-            dir_option_args += [ '--delete-during', '--progress' ]
-            file_option_args = [ '--progress' ]
-            if args.simulate:
-                if src_type != 'none':
-                    print('  - [')
-                    print(f"      'rclone', '{ 'sync' if src_type == 'dir' else 'copyto' }',")
-                    print(f"      {''.join([
-                        json_display(arg) + ', '
-                        for arg in (dir_option_args if src_type == 'dir' else file_option_args)
-                    ])}")
-                    print(f"      {json_display(src_resolved)},")
-                    print(f"      {json_display(dst_resolved)}")
-                    print('    ]')
-                    success += 1
-                else:
-                    print('  - error: "src_type_check_failed"')
-                    print('    src_resolves_to:', json_display(src_resolved))
-                    fail += 1
+            if handle_item(src_resolved, dst_resolved, src_type, options, args.simulate):
+                success += 1
             else:
-                print(f'================ {i+1}/{len(availables)} ================', file=sys.stderr)
-                print(f'[Resolved src]: {src_resolved}')
-                print(f'[Resolved dst]: {dst_resolved}')
-                if src_type != 'none':
-                    rclone_cmd = [
-                        'rclone',
-                        ('sync' if src_type == 'dir' else 'copyto'),
-                        *(dir_option_args if src_type == 'dir' else file_option_args),
-                        src_resolved, dst_resolved
-                    ]
-                    proc = subprocess.run(rclone_cmd, stdout=sys.stderr, stderr=sys.stderr)
-                    if proc.returncode == 0:
-                        print('[Verdict]: Success', file=sys.stderr)
-                        success += 1
-                    else:
-                        print('[Verdict]: Failure', file=sys.stderr)
-                        print(f'[Return code]: {proc.returncode}', file=sys.stderr)
-                        fail += 1
-                        failed_items.append(item)
-                else:
-                    print('[Verdict]: Failure', file=sys.stderr)
-                    print('[Reason]: Failed to check src type', file=sys.stderr)
-                    fail += 1
-                    failed_items.append(item)
+                fail += 1
+            if not args.simulate:
                 print(file=sys.stderr)
 
         print(f'================ Finish ================', file=sys.stderr)
@@ -278,11 +262,11 @@ def cmd_run(args: argparse.Namespace):
             print('failed_items:')
             for item in failed_items:
                 print('  - src:', json_display(item['src']))
-                if API.format_location(item['src']) != API.resolve_location(item['src']):
-                    print('    src_resolves_to:', json_display(API.resolve_location(item['src'])))
+                if API.format_location(item['src']) != resolve_path(item['src']):
+                    print('    src_resolves_to:', json_display(resolve_path(item['src'])))
                 print('    dst:', json_display(item['dst']))
-                if API.format_location(item['dst']) != API.resolve_location(item['dst']):
-                    print('    dst_resolves_to:', json_display(API.resolve_location(item['dst'])))
+                if API.format_location(item['dst']) != resolve_path(item['dst']):
+                    print('    dst_resolves_to:', json_display(resolve_path(item['dst'])))
                 print('    options:', json_display(dict(item['options'])))
                 print('    group:', json_display(item['group']))
             print()
@@ -297,6 +281,64 @@ def cmd_run(args: argparse.Namespace):
     
     print()
     return 0
+
+def handle_item(
+    src_resolved: str, dst_resolved: str,
+    src_type: Union[Literal['file'], Literal['dir'], Literal['virtual'], Literal['none']],
+    options: ResolvedBackupOptions,
+    simulate: bool
+):
+    if not simulate:
+        print(f'[Resolved src]: {src_resolved}', file=sys.stderr)
+        print(f'[Resolved dst]: {dst_resolved}', file=sys.stderr)
+    if src_type == 'none':
+        if simulate:
+            print('  - error: "src_type_check_failed"')
+            print('    src_resolves_to:', json_display(src_resolved))
+        else:
+            print('[Verdict]: Failure', file=sys.stderr)
+            print('[Reason]: Failed to check src type', file=sys.stderr)
+        return False
+    elif src_type == 'virtual':
+        return handle_virtual_item(src_resolved, dst_resolved, src_type, options, simulate)
+    else:
+        return handle_normal_rclone_item(src_resolved, dst_resolved, src_type, options, simulate)
+
+def handle_normal_rclone_item(
+    src_resolved: str, dst_resolved: str,
+    src_type: Union[Literal['file'], Literal['dir']],
+    options: ResolvedBackupOptions,
+    simulate: bool
+):
+    dir_option_args = API.rclone_option_args(options)
+    dir_option_args += [ '--delete-during', '--progress' ]
+    file_option_args = [ '--progress' ]
+    if simulate:
+        print('  - [')
+        print(f"      'rclone', '{ 'sync' if src_type == 'dir' else 'copyto' }',")
+        print(f"      {''.join([
+            json_display(arg) + ', '
+            for arg in (dir_option_args if src_type == 'dir' else file_option_args)
+        ])}")
+        print(f"      {json_display(src_resolved)},")
+        print(f"      {json_display(dst_resolved)}")
+        print('    ]')
+        return True
+    else:
+        rclone_cmd = [
+            'rclone',
+            ('sync' if src_type == 'dir' else 'copyto'),
+            *(dir_option_args if src_type == 'dir' else file_option_args),
+            src_resolved, dst_resolved
+        ]
+        proc = subprocess.run(rclone_cmd, stdout=sys.stderr, stderr=sys.stderr)
+        if proc.returncode == 0:
+            print('[Verdict]: Success', file=sys.stderr)
+            return True
+        else:
+            print('[Verdict]: Failure', file=sys.stderr)
+            print(f'[Return code]: {proc.returncode}', file=sys.stderr)
+            return False
 
 def cmd_repocheck(args: argparse.Namespace):
     all_info = lists_importer.enroll_and_get_all()

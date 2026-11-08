@@ -2,7 +2,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import os
 import re
-from types import MappingProxyType
 from typing import (
     Generator,
     Literal,
@@ -98,10 +97,10 @@ class API:
             'API#__config',
             default=cast(
                 ResolvedConfig,
-                MappingProxyType({
+                {
                     **_DEFAULT_CONFIG,
-                    'options': MappingProxyType(_DEFAULT_RESOLVED_OPTIONS),
-                }),
+                    'options': _DEFAULT_RESOLVED_OPTIONS,
+                },
             ),
         )
 
@@ -118,6 +117,9 @@ class API:
             if force_rel_syntax and (rel == '!.' or rel.startswith('!./')):
                 # Force relative-to-mounts.yml path.
                 return rel[1:]
+            if re.match(r'^([A-Za-z0-9\-_]+):$', rel):
+                # Remote home-relative path
+                return rel + '.'
             if rel.startswith('/') or rel.startswith('\\') or re.match(r'^([A-Za-z0-9\-_]+):', rel):
                 return rel
             if not (base.endswith('/') or base.endswith('\\')):
@@ -133,16 +135,16 @@ class API:
                     raise KeyError(f'Key "{key}" is not allowed in options.')
             return cast(
                 ResolvedBackupOptions,
-                MappingProxyType({
+                {
                     **old,
                     **new,
                     'exclude': old['exclude'] + coalesce(new.get('exclude', []), [])
-                }),
+                },
             )
 
         return cast(
             ResolvedConfig,
-            MappingProxyType({
+            {
                 'group': coalesce(new.get('group'), old['group']),
                 'src': join_path(old['src'], new.get('src'), force_rel_syntax=True),
                 'dst': join_path(old['dst'], new.get('dst'), force_rel_syntax=True),
@@ -150,7 +152,7 @@ class API:
                     old['options'],
                     new.get('options', _EMPTY_OPTIONS),
                 ),
-            }),
+            },
         )
 
     @contextmanager
