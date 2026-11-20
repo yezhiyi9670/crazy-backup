@@ -222,6 +222,8 @@ def cmd_run_inner(args: argparse.Namespace):
 
     print()
     print('#==> Summary of all checked groups:')
+    groupsum_total = 0
+    groupsum_available = 0
     print('group_stats:')
     for group in filtered_groups:
         print('  - group:', json_display(group))
@@ -229,6 +231,12 @@ def cmd_run_inner(args: argparse.Namespace):
             'available': group_to_available[group],
             'total': group_to_total[group],
         }))
+        groupsum_available += group_to_available[group]
+        groupsum_total += group_to_total[group]
+    print('sum:', json_display({
+        'available': groupsum_available,
+        'total': groupsum_total,
+    }))
     print()
 
     if len(availables) == 0:
