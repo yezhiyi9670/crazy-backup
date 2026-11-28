@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+trap '' INT  # 1. script ignores Ctrl+C
+( trap - INT; exec "$@" )  # 2. child runs with default SIGINT
+ret=$?
+trap - INT  # 3. restore normal behaviour for the pause
+read -n 1 -s -r -p "Press any key to exit..."
+echo >&2
+exit "$ret"
